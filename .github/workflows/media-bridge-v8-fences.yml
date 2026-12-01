@@ -1,0 +1,448 @@
+name: Experimental media bridge APK v8 fences
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Integrate media bridge in build checkout
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import hashlib, re, zipfile
+
+          ROOT=Path.cwd()
+          archive=ROOT/'armbat_media_bridge_source.zip'
+          raw=archive.read_bytes()
+          assert hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()=='609fea267e5b493ba0085af894f0684807e5620e', 'Unexpected prototype archive'
+          with zipfile.ZipFile(archive) as z:
+              def source(name): return z.read('armbat_media_bridge_source/'+name).decode('utf-8')
+              header=source('media_bridge.hpp'); cpp=source('media_bridge.cpp'); names=source('requirements.txt').splitlines()
+          assert len(names)==31 and len(set(names))==31 and all(re.fullmatch(r'AMedia(?:Codec|Extractor|Format)_\w+', n) for n in names)
+
+          def replace(text,old,new):
+              assert text.count(old)==1, f'Expected one source anchor: {old[:120]!r}, found {text.count(old)}'
+              return text.replace(old,new,1)
+
+          def patch(path, *changes):
+              p=ROOT/path; t=p.read_text()
+              for old,new in changes: t=replace(t,old,new)
+              p.write_text(t)
+
+          # Export only implemented functions, not optional APIs that would look supported.
+          patch('tools/gen_platform_shims.py',
+              ('        if os.path.isfile(stub):\n', '        if library == "libmediandk":\n            symbols = [(name, STT_FUNC) for name in '+repr(names)+']\n        elif os.path.isfile(stub):\n'))
+          # Add actual data exports, not the OpenSL identifier descriptor used for other object exports.
+          media_key_helper = '\n# MediaFormat keys are exported variables containing a guest pointer to a NUL-terminated key.\n# ABI values: AOSP frameworks/av, commit 0ae7a49c11924f10afac618ff322b8a613e969b4,\n# media/ndk/NdkMediaFormat.cpp (public API constant values, not host pointers).\nMEDIA_KEYS = {\'AMEDIAFORMAT_KEY_AAC_DRC_ATTENUATION_FACTOR\': \'aac-drc-cut-level\', \'AMEDIAFORMAT_KEY_AAC_DRC_BOOST_FACTOR\': \'aac-drc-boost-level\', \'AMEDIAFORMAT_KEY_AAC_DRC_HEAVY_COMPRESSION\': \'aac-drc-heavy-compression\', \'AMEDIAFORMAT_KEY_AAC_DRC_TARGET_REFERENCE_LEVEL\': \'aac-target-ref-level\', \'AMEDIAFORMAT_KEY_AAC_ENCODED_TARGET_LEVEL\': \'aac-encoded-target-level\', \'AMEDIAFORMAT_KEY_AAC_MAX_OUTPUT_CHANNEL_COUNT\': \'aac-max-output-channel_count\', \'AMEDIAFORMAT_KEY_AAC_PROFILE\': \'aac-profile\', \'AMEDIAFORMAT_KEY_AAC_SBR_MODE\': \'aac-sbr-mode\', \'AMEDIAFORMAT_KEY_ALBUM\': \'album\', \'AMEDIAFORMAT_KEY_ALBUMART\': \'albumart\', \'AMEDIAFORMAT_KEY_ALBUMARTIST\': \'albumartist\', \'AMEDIAFORMAT_KEY_ALLOW_FRAME_DROP\': \'allow-frame-drop\', \'AMEDIAFORMAT_KEY_ARTIST\': \'artist\', \'AMEDIAFORMAT_KEY_AUDIO_PRESENTATION_INFO\': \'audio-presentation-info\', \'AMEDIAFORMAT_KEY_AUDIO_PRESENTATION_PRESENTATION_ID\': \'audio-presentation-presentation-id\', \'AMEDIAFORMAT_KEY_AUDIO_PRESENTATION_PROGRAM_ID\': \'audio-presentation-program-id\', \'AMEDIAFORMAT_KEY_AUDIO_SESSION_ID\': \'audio-session-id\', \'AMEDIAFORMAT_KEY_AUTHOR\': \'author\', \'AMEDIAFORMAT_KEY_BITRATE_MODE\': \'bitrate-mode\', \'AMEDIAFORMAT_KEY_BIT_RATE\': \'bitrate\', \'AMEDIAFORMAT_KEY_BITS_PER_SAMPLE\': \'bits-per-sample\', \'AMEDIAFORMAT_KEY_CAPTURE_RATE\': \'capture-rate\', \'AMEDIAFORMAT_KEY_CDTRACKNUMBER\': \'cdtracknum\', \'AMEDIAFORMAT_KEY_CHANNEL_COUNT\': \'channel-count\', \'AMEDIAFORMAT_KEY_CHANNEL_MASK\': \'channel-mask\', \'AMEDIAFORMAT_KEY_COLOR_FORMAT\': \'color-format\', \'AMEDIAFORMAT_KEY_COLOR_RANGE\': \'color-range\', \'AMEDIAFORMAT_KEY_COLOR_STANDARD\': \'color-standard\', \'AMEDIAFORMAT_KEY_COLOR_TRANSFER\': \'color-transfer\', \'AMEDIAFORMAT_KEY_COMPILATION\': \'compilation\', \'AMEDIAFORMAT_KEY_COMPLEXITY\': \'complexity\', \'AMEDIAFORMAT_KEY_COMPOSER\': \'composer\', \'AMEDIAFORMAT_KEY_CREATE_INPUT_SURFACE_SUSPENDED\': \'create-input-buffers-suspended\', \'AMEDIAFORMAT_KEY_CRYPTO_DEFAULT_IV_SIZE\': \'crypto-default-iv-size\', \'AMEDIAFORMAT_KEY_CRYPTO_ENCRYPTED_BYTE_BLOCK\': \'crypto-encrypted-byte-block\', \'AMEDIAFORMAT_KEY_CRYPTO_ENCRYPTED_SIZES\': \'crypto-encrypted-sizes\', \'AMEDIAFORMAT_KEY_CRYPTO_IV\': \'crypto-iv\', \'AMEDIAFORMAT_KEY_CRYPTO_KEY\': \'crypto-key\', \'AMEDIAFORMAT_KEY_CRYPTO_MODE\': \'crypto-mode\', \'AMEDIAFORMAT_KEY_CRYPTO_PLAIN_SIZES\': \'crypto-plain-sizes\', \'AMEDIAFORMAT_KEY_CRYPTO_SKIP_BYTE_BLOCK\': \'crypto-skip-byte-block\', \'AMEDIAFORMAT_KEY_CSD\': \'csd\', \'AMEDIAFORMAT_KEY_CSD_0\': \'csd-0\', \'AMEDIAFORMAT_KEY_CSD_1\': \'csd-1\', \'AMEDIAFORMAT_KEY_CSD_2\': \'csd-2\', \'AMEDIAFORMAT_KEY_CSD_AVC\': \'csd-avc\', \'AMEDIAFORMAT_KEY_CSD_HEVC\': \'csd-hevc\', \'AMEDIAFORMAT_KEY_D263\': \'d263\', \'AMEDIAFORMAT_KEY_DATE\': \'date\', \'AMEDIAFORMAT_KEY_DISCNUMBER\': \'discnum\', \'AMEDIAFORMAT_KEY_DISPLAY_CROP\': \'crop\', \'AMEDIAFORMAT_KEY_DISPLAY_HEIGHT\': \'display-height\', \'AMEDIAFORMAT_KEY_DISPLAY_WIDTH\': \'display-width\', \'AMEDIAFORMAT_KEY_DURATION\': \'durationUs\', \'AMEDIAFORMAT_KEY_ENCODER_DELAY\': \'encoder-delay\', \'AMEDIAFORMAT_KEY_ENCODER_PADDING\': \'encoder-padding\', \'AMEDIAFORMAT_KEY_ESDS\': \'esds\', \'AMEDIAFORMAT_KEY_EXIF_OFFSET\': \'exif-offset\', \'AMEDIAFORMAT_KEY_EXIF_SIZE\': \'exif-size\', \'AMEDIAFORMAT_KEY_FLAC_COMPRESSION_LEVEL\': \'flac-compression-level\', \'AMEDIAFORMAT_KEY_FRAME_COUNT\': \'frame-count\', \'AMEDIAFORMAT_KEY_FRAME_RATE\': \'frame-rate\', \'AMEDIAFORMAT_KEY_GENRE\': \'genre\', \'AMEDIAFORMAT_KEY_GRID_COLUMNS\': \'grid-cols\', \'AMEDIAFORMAT_KEY_GRID_ROWS\': \'grid-rows\', \'AMEDIAFORMAT_KEY_HAPTIC_CHANNEL_COUNT\': \'haptic-channel-count\', \'AMEDIAFORMAT_KEY_HDR_STATIC_INFO\': \'hdr-static-info\', \'AMEDIAFORMAT_KEY_HDR10_PLUS_INFO\': \'hdr10-plus-info\', \'AMEDIAFORMAT_KEY_HEIGHT\': \'height\', \'AMEDIAFORMAT_KEY_ICC_PROFILE\': \'icc-profile\', \'AMEDIAFORMAT_KEY_INTRA_REFRESH_PERIOD\': \'intra-refresh-period\', \'AMEDIAFORMAT_KEY_IS_ADTS\': \'is-adts\', \'AMEDIAFORMAT_KEY_IS_AUTOSELECT\': \'is-autoselect\', \'AMEDIAFORMAT_KEY_IS_DEFAULT\': \'is-default\', \'AMEDIAFORMAT_KEY_IS_FORCED_SUBTITLE\': \'is-forced-subtitle\', \'AMEDIAFORMAT_KEY_IS_SYNC_FRAME\': \'is-sync-frame\', \'AMEDIAFORMAT_KEY_I_FRAME_INTERVAL\': \'i-frame-interval\', \'AMEDIAFORMAT_KEY_LANGUAGE\': \'language\', \'AMEDIAFORMAT_KEY_LAST_SAMPLE_INDEX_IN_CHUNK\': \'last-sample-index-in-chunk\', \'AMEDIAFORMAT_KEY_LATENCY\': \'latency\', \'AMEDIAFORMAT_KEY_LEVEL\': \'level\', \'AMEDIAFORMAT_KEY_LOCATION\': \'location\', \'AMEDIAFORMAT_KEY_LOOP\': \'loop\', \'AMEDIAFORMAT_KEY_LOW_LATENCY\': \'low-latency\', \'AMEDIAFORMAT_KEY_LYRICIST\': \'lyricist\', \'AMEDIAFORMAT_KEY_MANUFACTURER\': \'manufacturer\', \'AMEDIAFORMAT_KEY_MAX_BIT_RATE\': \'max-bitrate\', \'AMEDIAFORMAT_KEY_MAX_B_FRAMES\': \'max-bframes\', \'AMEDIAFORMAT_KEY_MAX_FPS_TO_ENCODER\': \'max-fps-to-encoder\', \'AMEDIAFORMAT_KEY_MAX_HEIGHT\': \'max-height\', \'AMEDIAFORMAT_KEY_MAX_INPUT_SIZE\': \'max-input-size\', \'AMEDIAFORMAT_KEY_MAX_PTS_GAP_TO_ENCODER\': \'max-pts-gap-to-encoder\', \'AMEDIAFORMAT_KEY_MAX_WIDTH\': \'max-width\', \'AMEDIAFORMAT_KEY_MIME\': \'mime\', \'AMEDIAFORMAT_KEY_MPEG_USER_DATA\': \'mpeg-user-data\', \'AMEDIAFORMAT_KEY_MPEG2_STREAM_HEADER\': \'mpeg2-stream-header\', \'AMEDIAFORMAT_KEY_MPEGH_COMPATIBLE_SETS\': \'mpegh-compatible-sets\', \'AMEDIAFORMAT_KEY_MPEGH_PROFILE_LEVEL_INDICATION\': \'mpegh-profile-level-indication\', \'AMEDIAFORMAT_KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT\': \'mpegh-reference-channel-layout\', \'AMEDIAFORMAT_KEY_OPERATING_RATE\': \'operating-rate\', \'AMEDIAFORMAT_KEY_PCM_ENCODING\': \'pcm-encoding\', \'AMEDIAFORMAT_KEY_PICTURE_TYPE\': \'picture-type\', \'AMEDIAFORMAT_KEY_PRIORITY\': \'priority\', \'AMEDIAFORMAT_KEY_PROFILE\': \'profile\', \'AMEDIAFORMAT_KEY_PCM_BIG_ENDIAN\': \'pcm-big-endian\', \'AMEDIAFORMAT_KEY_PSSH\': \'pssh\', \'AMEDIAFORMAT_KEY_PUSH_BLANK_BUFFERS_ON_STOP\': \'push-blank-buffers-on-shutdown\', \'AMEDIAFORMAT_KEY_REPEAT_PREVIOUS_FRAME_AFTER\': \'repeat-previous-frame-after\', \'AMEDIAFORMAT_KEY_ROTATION\': \'rotation-degrees\', \'AMEDIAFORMAT_KEY_SAMPLE_FILE_OFFSET\': \'sample-file-offset\', \'AMEDIAFORMAT_KEY_SAMPLE_RATE\': \'sample-rate\', \'AMEDIAFORMAT_KEY_SAMPLE_TIME_BEFORE_APPEND\': \'sample-time-before-append\', \'AMEDIAFORMAT_KEY_SAR_HEIGHT\': \'sar-height\', \'AMEDIAFORMAT_KEY_SAR_WIDTH\': \'sar-width\', \'AMEDIAFORMAT_KEY_SEI\': \'sei\', \'AMEDIAFORMAT_KEY_SLICE_HEIGHT\': \'slice-height\', \'AMEDIAFORMAT_KEY_SLOW_MOTION_MARKERS\': \'slow-motion-markers\', \'AMEDIAFORMAT_KEY_STRIDE\': \'stride\', \'AMEDIAFORMAT_KEY_TARGET_TIME\': \'target-time\', \'AMEDIAFORMAT_KEY_TEMPORAL_LAYER_COUNT\': \'temporal-layer-count\', \'AMEDIAFORMAT_KEY_TEMPORAL_LAYER_ID\': \'temporal-layer-id\', \'AMEDIAFORMAT_KEY_TEMPORAL_LAYERING\': \'ts-schema\', \'AMEDIAFORMAT_KEY_TEXT_FORMAT_DATA\': \'text-format-data\', \'AMEDIAFORMAT_KEY_THUMBNAIL_CSD_AV1C\': \'thumbnail-csd-av1c\', \'AMEDIAFORMAT_KEY_THUMBNAIL_CSD_HEVC\': \'thumbnail-csd-hevc\', \'AMEDIAFORMAT_KEY_THUMBNAIL_HEIGHT\': \'thumbnail-height\', \'AMEDIAFORMAT_KEY_THUMBNAIL_TIME\': \'thumbnail-time\', \'AMEDIAFORMAT_KEY_THUMBNAIL_WIDTH\': \'thumbnail-width\', \'AMEDIAFORMAT_KEY_TILE_HEIGHT\': \'tile-height\', \'AMEDIAFORMAT_KEY_TILE_WIDTH\': \'tile-width\', \'AMEDIAFORMAT_KEY_TIME_US\': \'timeUs\', \'AMEDIAFORMAT_KEY_TITLE\': \'title\', \'AMEDIAFORMAT_KEY_TRACK_ID\': \'track-id\', \'AMEDIAFORMAT_KEY_TRACK_INDEX\': \'track-index\', \'AMEDIAFORMAT_KEY_VALID_SAMPLES\': \'valid-samples\', \'AMEDIAFORMAT_KEY_VIDEO_ENCODING_STATISTICS_LEVEL\': \'video-encoding-statistics-level\', \'AMEDIAFORMAT_KEY_VIDEO_QP_AVERAGE\': \'video-qp-average\', \'AMEDIAFORMAT_KEY_WIDTH\': \'width\', \'AMEDIAFORMAT_KEY_XMP_OFFSET\': \'xmp-offset\', \'AMEDIAFORMAT_KEY_XMP_SIZE\': \'xmp-size\', \'AMEDIAFORMAT_KEY_YEAR\': \'year\'}\n\ndef append_media_keys(library, assembly):\n    if library != "libmediandk":\n        return assembly\n    lines = [assembly, "\\t.section .rodata", "\\t.balign 4"]\n    for i, (name, value) in enumerate(MEDIA_KEYS.items()):\n        lines += [f".Lmedia_key_{i}:", f\'\\t.asciz "{value}"\']\n    lines += [\'\\t.section .data.rel.ro,"aw",%progbits\', "\\t.balign 4"]\n    for i, name in enumerate(MEDIA_KEYS):\n        lines += [f"\\t.global {name}", f"\\t.type {name}, %object", f"{name}:",\n                  f"\\t.word .Lmedia_key_{i}", f"\\t.size {name}, 4"]\n    return "\\n".join(lines) + "\\n"\n\n'
+          patch('tools/gen_platform_shims.py',
+              ('def build(ndk:', media_key_helper+'def build(ndk:'),
+              ('handle.write(emit_assembly(library, symbols))',
+               'handle.write(append_media_keys(library, emit_assembly(library, symbols)))'))
+          patch('runtime/CMakeLists.txt',
+              ('    src/hle/guest_android.cpp\n','    src/hle/guest_android.cpp\n    src/hle/guest_media.cpp\n    src/hle/media_bridge.cpp\n'),
+              ('PRIVATE z log OpenSLES android armbat_warnings','PRIVATE z log OpenSLES android mediandk armbat_warnings'),
+              ('libOpenSLES libart libdvm)','libOpenSLES libart libdvm libmediandk)'),
+              ('    "libandroid:libandroid:kAndroid"\n','    "libandroid:libandroid:kAndroid"\n    "libmediandk:libmediandk:kMediaNdk"\n'))
+          patch('runtime/src/bionic/guest_sysroot.cpp',
+              ('#include "shim_libandroid.h"','#include "shim_libandroid.h"\n#include "shim_libmediandk.h"'),
+              ('    {"libandroid.so", "/system/lib/libandroid.so", shims::kAndroidImage, shims::kAndroidSize},', '    {"libandroid.so", "/system/lib/libandroid.so", shims::kAndroidImage, shims::kAndroidSize},\n    {"libmediandk.so", "/system/lib/libmediandk.so", shims::kMediaNdkImage, shims::kMediaNdkSize},'))
+          patch('runtime/include/armbat/hle.h',
+              ('void RegisterAndroidFunctions(HleRegistry& registry);','void RegisterAndroidFunctions(HleRegistry& registry);\nstd::function<void()> RegisterMediaFunctions(HleRegistry& registry, GuestKernel& kernel);'))
+          patch('runtime/src/runtime/guest_container.cpp',
+              ('        RegisterAndroidFunctions(*hle);','        RegisterAndroidFunctions(*hle);\n        stop_media = RegisterMediaFunctions(*hle, *kernel);'),
+              ('    std::unique_ptr<GuestKernel> kernel;','    std::unique_ptr<GuestKernel> kernel;\n    std::function<void()> stop_media;'),
+              ('    StopGuestSensors();','    StopGuestSensors();\n    if (impl_->stop_media) impl_->stop_media();'),
+              ('impl_->native_window = RegisterHostHandle(window);','impl_->native_window = RegisterNativeWindowHandle(window);'))
+          # Only known native window handles may be handed to the native media service.
+          patch('runtime/include/armbat/handles.h',
+              ('void* LookupHostHandle(std::uint32_t guest);','void* LookupHostHandle(std::uint32_t guest);\nstd::uint32_t RegisterNativeWindowHandle(void* host);\nvoid* LookupNativeWindowHandle(std::uint32_t guest);'))
+          patch('runtime/src/runtime/handles.cpp',
+              ('#include <unordered_map>','#include <unordered_map>\n#include <unordered_set>'),
+              ('std::mutex g_mutex;','std::mutex g_mutex;\nstd::unordered_set<std::uint32_t> g_native_windows;'),
+              ('void* LookupHostHandle(std::uint32_t guest) {','''std::uint32_t RegisterNativeWindowHandle(void* host) {
+              const auto handle = RegisterHostHandle(host);
+              if (handle) { const std::lock_guard lock(g_mutex); g_native_windows.insert(handle); }
+              return handle;
+          }
+          void* LookupNativeWindowHandle(std::uint32_t guest) {
+              const std::lock_guard lock(g_mutex);
+              if (!g_native_windows.count(guest) || guest == 0 || guest > g_hosts.size()) return nullptr;
+              return g_hosts[guest - 1];
+          }
+          void* LookupHostHandle(std::uint32_t guest) {'''))
+          patch('runtime/src/hle/guest_android.cpp',('const std::uint32_t handle = RegisterHostHandle(window);','const std::uint32_t handle = RegisterNativeWindowHandle(window);'))
+          # Duplicate only descriptors already registered to the guest. Never expose a host-only fd.
+          patch('runtime/include/armbat/guest_kernel.h',('    void RegisterGuestFd(int fd);','    void RegisterGuestFd(int fd);\n    int DuplicateGuestMediaFd(int fd) const;'))
+          patch('runtime/src/kernel/guest_kernel.cpp',('bool GuestKernel::IsGuestFd(int fd) const {','''int GuestKernel::DuplicateGuestMediaFd(int fd) const {
+              const std::lock_guard lock(fds_mutex_);
+              if (!guest_fds_.count(fd)) return -1;
+              int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+              if (copy < 0) return -1;
+              struct stat st{};
+              if (::fstat(copy, &st) != 0 || !S_ISREG(st.st_mode)) { ::close(copy); return -1; }
+              return copy;
+          }
+          bool GuestKernel::IsGuestFd(int fd) const {'''))
+          # Validate the reported output size on new Android versions, whose NDK reports both sizes.
+          cpp=replace(cpp,'#include <android/native_window.h>','#include <android/native_window.h>\n#include <android/api-level.h>')
+          cpp=replace(cpp,'n=static_cast<size_t>(it->second.size);}', 'size_t wanted=static_cast<size_t>(it->second.size);if(android_get_device_api_level()>35 && wanted>n)return null();n=wanted;}')
+          # Keep old data source callback APIs absent; only the 31 listed functions are forwarded.
+          (ROOT/'runtime/src/hle/media_bridge.hpp').write_text(header)
+          (ROOT/'runtime/src/hle/media_bridge.cpp').write_text(cpp)
+
+          adapter=r'''#include "armbat/hle.h"
+          #include "armbat/guest_kernel.h"
+          #include "armbat/guest_arena.h"
+          #include "armbat/handles.h"
+          #include "media_bridge.hpp"
+          #include <media/NdkMediaError.h>
+          #include <algorithm>
+          #include <cstring>
+          #include <map>
+          #include <mutex>
+          #include <string_view>
+          #include <vector>
+          #include <sys/stat.h>
+          #include <unistd.h>
+
+          namespace armbat {
+          namespace {
+          class MediaGuest final : public media_bridge::Guest {
+          public:
+              explicit MediaGuest(GuestKernel& k): kernel(k), memory(k.Memory()), arena(memory.Arena()) {}
+              bool read(uint32_t a, void* dest, size_t n) override {
+                  if (!n) return true;
+                  if (!a || n > (uint64_t{1}<<32)-a || !arena.IsMapped(a,n)) return false;
+                  std::memcpy(dest,arena.Ptr(a),n); return true;
+              }
+              bool write(uint32_t a,const void* src,size_t n) override {
+                  if (!n) return true;
+                  const uint64_t end=uint64_t(a)+n;
+                  if (!a || end > (uint64_t{1}<<32) || arena.AccessibleEnd(a,end)<end) return false;
+                  std::memcpy(arena.Ptr(a),src,n); return true;
+              }
+              uint32_t allocate(size_t n) override {
+                  if (!n || n>64u*1024u*1024u || total+n>128u*1024u*1024u) return 0;
+                  auto a=memory.Anonymous(static_cast<uint32_t>(n));
+                  if(a){ blocks.emplace(a,static_cast<uint32_t>(n)); total+=n; }
+                  return a;
+              }
+              void release(uint32_t a) override {
+                  auto i=blocks.find(a); if(i==blocks.end()) return;
+                  memory.ReleaseAnonymous(a,i->second); total-=i->second; blocks.erase(i);
+              }
+              bool mapLocalPath(const std::string& path,std::string& host) override {
+                  // Conservative first version: local paths explicitly mapped by Armbat only.
+                  if(path.empty() || path.front()!='/' || path.find("..")!=std::string::npos || path.find(":")!=std::string::npos) return false;
+                  host=kernel.MapPath(path);
+                  if(host==path || host.empty() || host.front()!='/' || host.find("..")!=std::string::npos) return false;
+                  struct stat st{}; return ::stat(host.c_str(),&st)==0 && S_ISREG(st.st_mode);
+              }
+              int hostFd(int fd) override {
+                  int copy=kernel.DuplicateGuestMediaFd(fd); if(copy>=0) borrowed.push_back(copy); return copy;
+              }
+              void closeBorrowed(){for(int fd:borrowed) ::close(fd); borrowed.clear();}
+              void* nativeWindow(uint32_t handle) override { return LookupNativeWindowHandle(handle); }
+          private:
+              GuestKernel& kernel; GuestMemory& memory; GuestArena& arena;
+              std::map<uint32_t,uint32_t> blocks; size_t total=0; std::vector<int> borrowed;
+          };
+          struct MediaState {
+              explicit MediaState(GuestKernel& k): guest(k),bridge(std::make_unique<media_bridge::Bridge>(guest)){}
+              std::mutex mutex; MediaGuest guest; std::unique_ptr<media_bridge::Bridge> bridge;
+          };
+          uint64_t pair(HleCall& c,size_t w){return uint64_t(c.Arg(w))|(uint64_t(c.Arg(w+1))<<32);}
+          // Limit blocking calls during this first serialised bridge experiment.
+          uint64_t boundedTimeout(uint64_t u){auto t=static_cast<int64_t>(u);return t<0?250000:std::min<int64_t>(t,250000);}
+          void dispatch(MediaState& s,std::string_view name,HleCall& c){
+              std::lock_guard lock(s.mutex);
+              if(!s.bridge){c.Return(0);return;}
+              media_bridge::Args a{};
+              // Only read stacked words when the signature requires them.
+              for(size_t i=0;i<4;i++) a[i]=c.Arg(i);
+              if(name=="AMediaCodec_configure") a[4]=c.Arg(4);
+              else if(name=="AMediaCodec_dequeueInputBuffer") a[1]=boundedTimeout(pair(c,2));
+              else if(name=="AMediaCodec_dequeueOutputBuffer") a[2]=boundedTimeout(pair(c,2));
+              else if(name=="AMediaCodec_queueInputBuffer"){a[4]=pair(c,4);a[5]=c.Arg(6);}
+              else if(name=="AMediaExtractor_setDataSourceFd"){a[2]=pair(c,2);a[3]=pair(c,4);}
+              else if(name=="AMediaExtractor_seekTo"){a[1]=pair(c,2);a[2]=c.Arg(4);}
+              struct Close { MediaGuest& g; ~Close(){g.closeBorrowed();} } close{s.guest};
+              const auto result=s.bridge->call(name,a);
+              if(name=="AMediaExtractor_getSampleTime") c.ReturnPair(static_cast<uint32_t>(result.bits),static_cast<uint32_t>(result.bits>>32));
+              else c.Return(static_cast<uint32_t>(result.bits));
+          }
+          } // namespace
+          std::function<void()> RegisterMediaFunctions(HleRegistry& registry,GuestKernel& kernel){
+              auto state=std::make_shared<MediaState>(kernel);
+              static constexpr const char* names[]={
+          @NAMES@
+              };
+              for(const char* name:names) registry.Add(name,[state,name](HleCall& call){dispatch(*state,name,call);});
+              return [state]{std::lock_guard lock(state->mutex);state->bridge.reset();state->guest.closeBorrowed();};
+          }
+          } // namespace armbat
+          '''.replace('@NAMES@','\n'.join('        "'+n+'",' for n in names))
+          (ROOT/'runtime/src/hle/guest_media.cpp').write_text(adapter)
+          print('Integrated 31 ARM32 media functions, host handlers and 141 media format key objects (experimental).')
+          # Graphics V3: remove unsupported optional EGL timing capabilities, without
+          # reporting fake success or changing the host's actual EGL configuration.
+          patch('runtime/src/hle/guest_android.cpp',
+              ('#include <set>\n', '#include <set>\n#include <sstream>\n'),
+              ('        const std::size_t length = std::strlen(text);\n        if (entry.cell == 0 || entry.text != std::string(text, length)) {',
+               '        // The guest must only see timing extensions whose entry points we implement.\n        std::string advertised(text);\n        if (attribute == 0x3055) {  // EGL_EXTENSIONS\n            std::istringstream tokens(advertised);\n            std::string filtered, token;\n            while (tokens >> token) {\n                if (token == "EGL_ANDROID_get_frame_timestamps" ||\n                    token == "EGL_ANDROID_presentation_time") {\n                    if (LogAllowed("egl-timing-extension-filter", 8)) {\n                        ARMBAT_LOG_INFO("Armbat", "gfx: guest extension omitted: %s", token.c_str());\n                    }\n                    continue;\n                }\n                if (!filtered.empty()) filtered += \' \';\n                filtered += token;\n            }\n            advertised = std::move(filtered);\n        }\n        text = advertised.c_str();\n' + '        const std::size_t length = std::strlen(text);\n        if (entry.cell == 0 || entry.text != std::string(text, length)) {'),
+              ('            Log("eglGetProcAddress(" + name + ") -> " +\n                (address != 0 ? std::to_string(address) : std::string("null")));', '            ARMBAT_LOG_INFO("Armbat", "gfx: eglGetProcAddress(%s) -> 0x%08x",\n                            name.c_str(), static_cast<unsigned>(address));'))
+          print('Graphics V3: filter unsupported EGL timing extensions and enable bounded proc-address diagnostics.')
+          PYTHON
+      - name: Integrate experimental frame scheduler
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          def patch(path, changes):
+              p=Path(path)
+              t=p.read_text()
+              for old,new in changes:
+                  assert t.count(old)==1, f"Unexpected source anchor {old[:120]!r}: {t.count(old)}"
+                  t=t.replace(old,new,1)
+              p.write_text(t)
+
+          patch("runtime/src/hle/guest_android.cpp", [('#include <poll.h>\n', '#include <poll.h>\n#include <sys/timerfd.h>\n#include <time.h>\n'), ('    std::vector<LooperSource> sources;\n};', '    std::vector<LooperSource> sources;\n    struct FrameRequest {\n        std::uint64_t due;\n        std::uint32_t callback;\n        std::uint32_t data;\n        bool wide;\n    };\n    int frame_timer = -1;\n    std::vector<FrameRequest> frames;\n};'), ('// One wait on this thread\'s looper. ALOOPER_POLL_CALLBACK means "a source ran,', '// Experimental synthetic 60 Hz clock, not the physical display\'s VSync.\nconstexpr std::uint64_t kFramePeriodNs = 16666667;\n\nstd::uint64_t FrameClockNs() {\n    timespec ts{};\n    if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;\n    return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +\n           static_cast<std::uint64_t>(ts.tv_nsec);\n}\n\n// Called with the looper mutex held. The timer belongs to the same poll loop\n// that executes guest callbacks; posting never invokes guest code inline.\nbool ArmFrameTimer(Looper& looper) {\n    itimerspec spec{};\n    if (!looper.frames.empty()) {\n        const auto first = std::min_element(looper.frames.begin(), looper.frames.end(),\n            [](const auto& a, const auto& b) { return a.due < b.due; });\n        spec.it_value.tv_sec = static_cast<time_t>(first->due / 1000000000ULL);\n        spec.it_value.tv_nsec = static_cast<long>(first->due % 1000000000ULL);\n    }\n    return ::timerfd_settime(looper.frame_timer, TFD_TIMER_ABSTIME, &spec, nullptr) == 0;\n}\n\nvoid PostGuestFrame(HleCall& call, bool wide, bool delayed) {\n    const auto handle = call.Arg(0);\n    Looper* looper = handle != 0 ? LooperForHandle(handle) : nullptr;\n    if (looper == nullptr || call.Arg(1) == 0) return;\n    const auto delay = delayed ? (wide ? static_cast<std::uint64_t>(call.Arg(3)) :\n        static_cast<std::uint64_t>(std::max<std::int32_t>(0, static_cast<std::int32_t>(call.Arg(3))))) : 0ULL;\n    const auto now = FrameClockNs();\n    if (now == 0) return;\n    const auto due = ((now + delay * 1000000ULL) / kFramePeriodNs + 1) * kFramePeriodNs;\n    const std::lock_guard lock(looper->mutex);\n    if (looper->frame_timer < 0 || looper->frames.size() >= 1024) return;\n    looper->frames.push_back({due, call.Arg(1), call.Arg(2), wide});\n    if (!ArmFrameTimer(*looper)) {\n        looper->frames.pop_back();\n        ARMBAT_LOG_INFO("Armbat", "frame clock: timer arm failed");\n        return;\n    }\n    if (LogAllowed("guest-frame-post", 8)) {\n        ARMBAT_LOG_INFO("Armbat", "frame clock: posted callback %08x wide=%d",\n                        static_cast<unsigned>(call.Arg(1)), static_cast<int>(wide));\n    }\n}\n\nbool DispatchGuestFrames(HleCall& call, Looper& looper) {\n    std::vector<Looper::FrameRequest> ready;\n    std::uint64_t frame_time = 0;\n    {\n        const std::lock_guard lock(looper.mutex);\n        std::uint64_t expirations = 0;\n        if (::read(looper.frame_timer, &expirations, sizeof(expirations)) !=\n            static_cast<ssize_t>(sizeof(expirations))) return false;\n        const auto now = FrameClockNs();\n        if (now == 0) return false;\n        frame_time = (now / kFramePeriodNs) * kFramePeriodNs;\n        auto it = looper.frames.begin();\n        while (it != looper.frames.end()) {\n            if (it->due <= now) {\n                ready.push_back(*it);\n                it = looper.frames.erase(it);\n            } else {\n                ++it;\n            }\n        }\n        if (!ArmFrameTimer(looper)) {\n            ARMBAT_LOG_INFO("Armbat", "frame clock: timer rearm failed");\n        }\n    }\n    // Do not hold the looper lock across guest execution: the callback may\n    // post another frame. Both callback ABIs follow the ARM32 AAPCS.\n    for (const auto& frame : ready) {\n        const auto lo = static_cast<std::uint32_t>(frame_time);\n        const auto hi = static_cast<std::uint32_t>(frame_time >> 32);\n        if (LogAllowed("guest-frame-dispatch", 8)) {\n            ARMBAT_LOG_INFO("Armbat", "frame clock: dispatch callback %08x wide=%d",\n                            static_cast<unsigned>(frame.callback), static_cast<int>(frame.wide));\n        }\n        if (frame.wide) {\n            call.Machine().CallNested(frame.callback, {lo, hi, frame.data});\n        } else {\n            call.Machine().CallNested(frame.callback, {lo, frame.data});\n        }\n    }\n    return !ready.empty();\n}\n\n// One wait on this thread\'s looper. ALOOPER_POLL_CALLBACK means "a source ran,'), ('    std::vector<LooperSource> sources;\n    {\n        const std::lock_guard lock(looper->mutex);\n        sources = looper->sources;\n    }', '    std::vector<LooperSource> sources;\n    int frame_timer = -1;\n    {\n        const std::lock_guard lock(looper->mutex);\n        sources = looper->sources;\n        frame_timer = looper->frame_timer;\n    }'), ('    fds.reserve(sources.size() + 1);', '    fds.reserve(sources.size() + 2);'), ('    const int ready = ::poll(fds.data(), fds.size(), timeout);', '    fds.push_back(pollfd{frame_timer, POLLIN, 0});\n    const int ready = ::poll(fds.data(), fds.size(), timeout);'), ('    for (std::size_t i = 1; i < fds.size(); ++i) {', '    if ((fds.back().revents & POLLIN) != 0 && DispatchGuestFrames(call, *looper)) {\n        WritePollResult(call, -1, 0, 0);\n        call.Return(static_cast<std::uint32_t>(kLooperCallback));\n        return kLooperCallback;\n    }\n    for (std::size_t i = 1; i <= sources.size(); ++i) {'), ('    registry.Add("ALooper_prepare", [](HleCall& call) {', '    registry.Add("AChoreographer_getInstance", [](HleCall& call) {\n        Looper* looper = g_thread_looper;\n        if (looper == nullptr) { call.Return(0); return; }\n        const std::lock_guard lock(looper->mutex);\n        if (looper->frame_timer < 0) {\n            looper->frame_timer = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);\n        }\n        const auto handle = looper->frame_timer >= 0 ? looper->handle : 0u;\n        ARMBAT_LOG_INFO("Armbat", "frame clock: getInstance -> %u (synthetic 60Hz)",\n                        static_cast<unsigned>(handle));\n        call.Return(handle);\n    });\n    registry.Add("AChoreographer_postFrameCallback", [](HleCall& call) {\n        PostGuestFrame(call, false, false);\n    });\n    registry.Add("AChoreographer_postFrameCallbackDelayed", [](HleCall& call) {\n        PostGuestFrame(call, false, true);\n    });\n    registry.Add("AChoreographer_postFrameCallback64", [](HleCall& call) {\n        PostGuestFrame(call, true, false);\n    });\n    registry.Add("AChoreographer_postFrameCallbackDelayed64", [](HleCall& call) {\n        PostGuestFrame(call, true, true);\n    });\n    registry.Add("ALooper_prepare", [](HleCall& call) {')])
+          patch("tools/gen_platform_shims.py", [('        es3 = 0\n', '        if library == "libandroid":\n            known = {name for name, _kind in symbols}\n            for name in [\'AChoreographer_getInstance\', \'AChoreographer_postFrameCallback\', \'AChoreographer_postFrameCallbackDelayed\', \'AChoreographer_postFrameCallback64\', \'AChoreographer_postFrameCallbackDelayed64\']:\n                if name not in known:\n                    symbols.append((name, STT_FUNC))\n                    known.add(name)\n        es3 = 0\n')])
+          print("V4: installed synthetic frame callback scheduler (60 Hz) and guest exports")
+          PYTHON
+      - name: Add read-only V5 fault diagnostics
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          def replace(text, old, new):
+              assert text.count(old) == 1, (old, text.count(old))
+              return text.replace(old, new, 1)
+
+          p = Path('runtime/src/hle/guest_android.cpp')
+          s = p.read_text()
+          s = replace(s, 'void RegisterAndroidFunctions(HleRegistry& registry) {', '''void RegisterAndroidFunctions(HleRegistry& registry) {
+              ARMBAT_LOG_INFO("Armbat", "v5 diagnostic: EGL return trace active");''')
+          for name, ret, value, args in [
+              ('eglCreateContext', 'call.Return(handle);', 'handle', 4),
+              ('eglCreateWindowSurface', 'call.Return(handle);', 'handle', 4),
+              ('eglCreatePbufferSurface', 'call.Return(RegisterHostHandle(surface));', 'handle', 3),
+              ('eglMakeCurrent', 'call.Return(static_cast<std::uint32_t>(result));', 'result', 4),
+              ('eglDestroySurface', 'call.Return(static_cast<std::uint32_t>(result));', 'result', 2),
+              ('eglDestroyContext', 'call.Return(static_cast<std::uint32_t>(result));', 'result', 2),
+              ('eglGetCurrentContext', 'call.Return(RegisterHostHandle(function != nullptr ? function() : nullptr));', 'handle', 0),
+              ('eglGetCurrentSurface', 'call.Return(RegisterHostHandle(\n            function != nullptr ? function(static_cast<int>(call.Arg(0))) : nullptr));', 'handle', 1),
+              ('eglSwapBuffers', 'call.Return(static_cast<std::uint32_t>(result));', 'result', 2),
+          ]:
+              start = f'    registry.Add("{name}", [](HleCall& call) {{'
+              assert s.count(start) == 1, name
+              a = s.index(start)
+              z = s.index('\n    });', a)
+              block = s[a:z]
+              # Log only guest handles and genuine EGL return values. Never call eglGetError
+              # here: it would consume the error that the guest is entitled to read.
+              extra = ''
+              if ret.startswith('call.Return(RegisterHostHandle('):
+                  expression = ret[len('call.Return('):-2]
+                  extra = f'const std::uint32_t handle = {expression};\n        '
+                  newret = 'call.Return(handle);'
+              else:
+                  newret = ret
+              fmt = ' '.join(f'a{i}=%08x' for i in range(args))
+              fmt = (fmt + ' ' if fmt else '') + 'result=%08x'
+              vals = ', '.join([f'static_cast<unsigned>(call.Arg({i}))' for i in range(args)] + [f'static_cast<unsigned>({value})'])
+              block = replace(block, ret, extra + f'if (LogAllowed("v5-{name}", 64)) {{\n            ARMBAT_LOG_INFO("Armbat", "v5 egl: {name} {fmt}", {vals});\n        }}\n        ' + newret)
+              s = s[:a] + block + s[z:]
+          p.write_text(s)
+
+          p = Path('runtime/src/cpu/a32_machine.cpp')
+          s = p.read_text()
+          anchor = '            DumpGuestTrace(pc, regs[14], regs[13], regs[11]);'
+          code = '''            // Narrow, read-only snapshot for the known Unity ARM32 fault.
+                      // Confirm both the module offset and its actual instruction bytes;
+                      // do not inspect arbitrary guest memory on other faults.
+                      if (armbat::DescribeGuestAddress(pc) == "libunity.so+0xc17822" &&
+                          pc >= 0xc17822u && arena_.IsMapped(pc, 2)) {
+                          std::uint16_t opcode = 0;
+                          std::memcpy(&opcode, arena_.Ptr(pc), sizeof(opcode));
+                          if (opcode == 0x6882u) {
+                              const std::uint32_t object = regs[6];
+                              if (object != 0 && object <= 0xfffffff3u && arena_.IsMapped(object, 12)) {
+                                  std::uint32_t fields[3] = {};
+                                  std::memcpy(fields, arena_.Ptr(object), sizeof(fields));
+                                  ARMBAT_LOG_ERROR("Armbat", "v5 unity: object=%08x fields +0=%08x +4=%08x +8=%08x",
+                                                   object, fields[0], fields[1], fields[2]);
+                              } else {
+                                  ARMBAT_LOG_ERROR("Armbat", "v5 unity: object=%08x unavailable", object);
+                              }
+                              const std::uint32_t base = pc - 0xc17822u;
+                              // The two PC-relative loads in the supplied callee target
+                              // the same probable emutls control at this relative VA.
+                              if (base <= 0xffffffffu - 0x114ccefu) {
+                                  const std::uint32_t descriptor = base + 0x114cce0u;
+                                  if (arena_.IsMapped(descriptor, 16)) {
+                                      std::uint32_t fields[4] = {};
+                                      std::memcpy(fields, arena_.Ptr(descriptor), sizeof(fields));
+                                      ARMBAT_LOG_ERROR("Armbat", "v5 unity: probable TLS descriptor=%08x words=%08x,%08x,%08x,%08x",
+                                                       descriptor, fields[0], fields[1], fields[2], fields[3]);
+                                  } else {
+                                      ARMBAT_LOG_ERROR("Armbat", "v5 unity: probable TLS descriptor unavailable");
+                                  }
+                              }
+                          }
+                      }
+          '''
+          s = replace(s, anchor, code + anchor)
+          p.write_text(s)
+          print('V5 read-only fault diagnostics and bounded EGL return tracing installed.')
+          PYTHON
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Request single-threaded Unity rendering
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          p = Path('app/src/main/java/dev/armbat/GuestLauncher.kt')
+          s = p.read_text()
+          old = '        activity.setIntent(request.intent)'
+          new = '        if (request.className == "com.unity3d.player.UnityPlayerActivity") {\n            val unityIntent = Intent(request.intent)\n            val existing = unityIntent.getStringExtra("unity").orEmpty().trim()\n            val arguments = (existing + " -force-gfx-direct").trim()\n            unityIntent.putExtra("unity", arguments)\n            activity.setIntent(unityIntent)\n            ArmbatLog.i(TAG, "v6 experiment: Unity intent includes -force-gfx-direct")\n        } else {\n            activity.setIntent(request.intent)\n        }'
+          assert s.count(old) == 1, 'Expected exactly one guest intent assignment'
+          p.write_text(s.replace(old, new, 1))
+          print('V6: single-threaded Unity startup argument added')
+          PYTHON
+      - name: Integrate native EGL frame timing forwarding
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          
+          def patch(path, changes):
+              p=Path(path)
+              t=p.read_text()
+              for old,new in changes:
+                  assert t.count(old)==1, (path, old[:100], t.count(old))
+                  t=t.replace(old,new,1)
+              p.write_text(t)
+          patch("runtime/src/hle/guest_android.cpp", [('std::vector<std::int32_t> ReadInts(HleCall& call,', '// Resolve only actual host EGL functions; guest calls use registered shims.\nvoid* TimingSymbol(const char* name) {\n    using Proc = void (*)();\n    using GetProc = Proc (*)(const char*);\n    const auto get = reinterpret_cast<GetProc>(EglSymbol("eglGetProcAddress"));\n    if (void* direct = EglSymbol(name)) return direct;\n    return get ? reinterpret_cast<void*>(get(name)) : nullptr;\n}\nbool TimingAvailable(const std::string& token) {\n    if (token == "EGL_ANDROID_presentation_time")\n        return TimingSymbol("eglPresentationTimeANDROID") != nullptr;\n    if (token == "EGL_ANDROID_get_frame_timestamps") {\n        for (const char* n : {"eglSurfaceAttrib", "eglGetNextFrameIdANDROID", "eglGetFrameTimestampSupportedANDROID",\n            "eglGetFrameTimestampsANDROID", "eglGetCompositorTimingSupportedANDROID",\n            "eglGetCompositorTimingANDROID"}) if (!TimingSymbol(n)) return false;\n        return true;\n    }\n    return true;\n}\nstd::uint64_t TimingU64(HleCall& call, unsigned i) {\n    return static_cast<std::uint64_t>(call.Arg(i)) |\n           (static_cast<std::uint64_t>(call.Arg(i+1)) << 32);\n}\n\nstd::vector<std::int32_t> ReadInts(HleCall& call,'), ('    registry.Add("eglSwapBuffers", [](HleCall& call) {', '    registry.Add("eglSurfaceAttrib", [](HleCall& call) {\n        using Fn = unsigned int (*)(void*, void*, int, int);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglSurfaceAttrib"));\n        const auto result = fn ? fn(LookupHostHandle(call.Arg(0)), LookupHostHandle(call.Arg(1)),\n                                    static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3))) : 0u;\n        if (LogAllowed("v7-surface-attrib", 12)) ARMBAT_LOG_INFO("Armbat", "v7 timing: surface attribute result=%u", result);\n        call.Return(result);\n    });\n    registry.Add("eglPresentationTimeANDROID", [](HleCall& call) {\n        using Fn = unsigned int (*)(void*, void*, std::int64_t);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglPresentationTimeANDROID"));\n        const auto result = fn ? fn(LookupHostHandle(call.Arg(0)), LookupHostHandle(call.Arg(1)),\n                                    static_cast<std::int64_t>(TimingU64(call, 2))) : 0u;\n        if (LogAllowed("v7-presentation", 12)) ARMBAT_LOG_INFO("Armbat", "v7 timing: presentation result=%u", result);\n        call.Return(result);\n    });\n    registry.Add("eglGetNextFrameIdANDROID", [](HleCall& call) {\n        using Fn = unsigned int (*)(void*, void*, std::uint64_t*);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglGetNextFrameIdANDROID"));\n        std::uint64_t id = 0;\n        const auto ptr = call.Arg(2);\n        if (!fn || !ptr || !call.Mapped(ptr, sizeof(id))) { call.Return(0); return; }\n        auto result = fn(LookupHostHandle(call.Arg(0)), LookupHostHandle(call.Arg(1)), &id);\n        if (result && !call.CopyOut(ptr, &id, sizeof(id))) result = 0;\n        if (LogAllowed("v7-frame-id", 12)) ARMBAT_LOG_INFO("Armbat", "v7 timing: next frame result=%u", result);\n        call.Return(result);\n    });\n    for (const char* name : {"eglGetFrameTimestampSupportedANDROID", "eglGetCompositorTimingSupportedANDROID"}) {\n        registry.Add(name, [name](HleCall& call) {\n            using Fn = unsigned int (*)(void*, void*, int);\n            auto fn = reinterpret_cast<Fn>(TimingSymbol(name));\n            const auto result = fn ? fn(LookupHostHandle(call.Arg(0)), LookupHostHandle(call.Arg(1)),\n                                        static_cast<int>(call.Arg(2))) : 0u;\n            if (LogAllowed(name, 12)) ARMBAT_LOG_INFO("Armbat", "v7 timing: %s result=%u", name, result);\n            call.Return(result);\n        });\n    }\n    for (const bool frame : {false, true}) {\n        const char* name = frame ? "eglGetFrameTimestampsANDROID" : "eglGetCompositorTimingANDROID";\n        registry.Add(name, [frame, name](HleCall& call) {\n            const unsigned i = frame ? 4 : 2;\n            const auto n = static_cast<std::int32_t>(call.Arg(i));\n            const auto in = call.Arg(i+1), out = call.Arg(i+2);\n            if (n < 0 || n > 256 || (n && (!in || !out))) { call.Return(0); return; }\n            std::vector<std::int32_t> names(static_cast<std::size_t>(n));\n            std::vector<std::int64_t> values(static_cast<std::size_t>(n));\n            if (n && (!call.CopyIn(in, names.data(), names.size()*sizeof(names[0])) ||\n                      !call.Mapped(out, values.size()*sizeof(values[0])))) { call.Return(0); return; }\n            void* d = LookupHostHandle(call.Arg(0));\n            void* surf = LookupHostHandle(call.Arg(1));\n            unsigned result = 0;\n            if (frame) {\n                using Fn = unsigned int (*)(void*, void*, std::uint64_t, int, const std::int32_t*, std::int64_t*);\n                auto fn = reinterpret_cast<Fn>(TimingSymbol(name));\n                if (fn) result = fn(d, surf, TimingU64(call, 2), n, names.data(), values.data());\n            } else {\n                using Fn = unsigned int (*)(void*, void*, int, const std::int32_t*, std::int64_t*);\n                auto fn = reinterpret_cast<Fn>(TimingSymbol(name));\n                if (fn) result = fn(d, surf, n, names.data(), values.data());\n            }\n            if (result && n && !call.CopyOut(out, values.data(), values.size()*sizeof(values[0]))) result = 0;\n            if (LogAllowed(name, 12)) ARMBAT_LOG_INFO("Armbat", "v7 timing: %s result=%u", name, result);\n            call.Return(result);\n        });\n    }\n    registry.Add("eglSwapBuffers", [](HleCall& call) {'), ('if (token == "EGL_ANDROID_get_frame_timestamps" ||\n                    token == "EGL_ANDROID_presentation_time") {', 'if (!TimingAvailable(token)) {'), ('        const std::uint32_t address = registry.Resolve(name);', '        const bool timing = name == "eglPresentationTimeANDROID" || name == "eglGetNextFrameIdANDROID" ||\n            name == "eglGetFrameTimestampSupportedANDROID" || name == "eglGetFrameTimestampsANDROID" ||\n            name == "eglGetCompositorTimingSupportedANDROID" || name == "eglGetCompositorTimingANDROID" || name == "eglSurfaceAttrib";\n        const std::uint32_t address = timing && !TimingSymbol(name.c_str()) ? 0u : registry.Resolve(name);')])
+          names = ['eglPresentationTimeANDROID', 'eglGetNextFrameIdANDROID', 'eglGetFrameTimestampSupportedANDROID', 'eglGetFrameTimestampsANDROID', 'eglGetCompositorTimingSupportedANDROID', 'eglGetCompositorTimingANDROID', 'eglSurfaceAttrib']
+          patch("tools/gen_platform_shims.py", [('        es3 = 0\n', '        if library == "libEGL":\n            known = {name for name, _kind in symbols}\n            for name in [\'eglPresentationTimeANDROID\', \'eglGetNextFrameIdANDROID\', \'eglGetFrameTimestampSupportedANDROID\', \'eglGetFrameTimestampsANDROID\', \'eglGetCompositorTimingSupportedANDROID\', \'eglGetCompositorTimingANDROID\', \'eglSurfaceAttrib\']:\n                if name not in known:\n                    symbols.append((name, STT_FUNC))\n        es3 = 0\n')])
+          print("V7: real host EGL timing forwarding; no invented timestamps")
+          PYTHON
+      - name: Integrate native EGL fence synchronization
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          def patch(path, changes):
+              p=Path(path)
+              t=p.read_text()
+              for old,new in changes:
+                  assert t.count(old)==1, (path, old[:100], t.count(old))
+                  t=t.replace(old,new,1)
+              p.write_text(t)
+          patch("runtime/src/hle/guest_android.cpp", [('bool TimingAvailable(const std::string& token) {\n', 'bool TimingAvailable(const std::string& token) {\n    if (token == "EGL_KHR_fence_sync" || token == "EGL_KHR_wait_sync") {\n        for (const char* n : {"eglCreateSyncKHR", "eglDestroySyncKHR", "eglGetSyncAttribKHR", "eglClientWaitSyncKHR"})\n            if (!TimingSymbol(n)) return false;\n        return token != "EGL_KHR_wait_sync" || TimingSymbol("eglWaitSyncKHR") != nullptr;\n    }\n    if (token == "EGL_ANDROID_native_fence_sync" || token == "EGL_KHR_reusable_sync" ||\n        token == "EGL_KHR_cl_event" || token == "EGL_KHR_cl_event2") return false;\n'), ('    registry.Add("eglSurfaceAttrib", [](HleCall& call) {', '    // Fence handles are local to this registry, never raw ARM64 pointers.\n    struct FenceTable {\n        struct Entry { void* display; void* sync; };\n        std::mutex mutex;\n        std::unordered_map<std::uint32_t, Entry> entries;\n        std::uint32_t next = 0x7f000000u;\n        std::uint32_t add(void* d, void* s) {\n            if (!s) return 0;\n            const std::lock_guard lock(mutex);\n            if (next == 0x80000000u) return 0;\n            const auto id = next++;\n            entries.emplace(id, Entry{d, s});\n            return id;\n        }\n        void* get(void* d, std::uint32_t id) {\n            const std::lock_guard lock(mutex);\n            const auto it = entries.find(id);\n            return it != entries.end() && it->second.display == d ? it->second.sync : nullptr;\n        }\n        void erase(std::uint32_t id) {\n            const std::lock_guard lock(mutex);\n            entries.erase(id);\n        }\n    };\n    auto fences = std::make_shared<FenceTable>();\n    registry.Add("eglCreateSyncKHR", [fences](HleCall& call) {\n        using Fn = void* (*)(void*, unsigned int, const std::int32_t*);\n        using Destroy = unsigned int (*)(void*, void*);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglCreateSyncKHR"));\n        auto destroy = reinterpret_cast<Destroy>(TimingSymbol("eglDestroySyncKHR"));\n        void* d = LookupHostHandle(call.Arg(0));\n        // Only ordinary GPU fences: native-fence FD ownership needs a separate bridge.\n        if (!fn || !destroy || !d || call.Arg(1) != 0x30f9u) { call.Return(0); return; }\n        std::int32_t terminator = 0x3038;\n        if (call.Arg(2) && (!call.CopyIn(call.Arg(2), &terminator, sizeof(terminator)) || terminator != 0x3038)) {\n            call.Return(0); return;\n        }\n        void* sync = fn(d, call.Arg(1), call.Arg(2) ? &terminator : nullptr);\n        const auto id = fences->add(d, sync);\n        if (sync && !id) destroy(d, sync);\n        if (LogAllowed("v8-create-fence", 16)) ARMBAT_LOG_INFO("Armbat", "v8 fence: create handle=%08x", id);\n        call.Return(id);\n    });\n    registry.Add("eglDestroySyncKHR", [fences](HleCall& call) {\n        using Fn = unsigned int (*)(void*, void*);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglDestroySyncKHR"));\n        void* d = LookupHostHandle(call.Arg(0));\n        const auto id = call.Arg(1);\n        void* s = fences->get(d, id);\n        const auto result = fn && d && s ? fn(d, s) : 0u;\n        if (result) fences->erase(id);\n        if (LogAllowed("v8-destroy-fence", 16)) ARMBAT_LOG_INFO("Armbat", "v8 fence: destroy result=%u", result);\n        call.Return(result);\n    });\n    registry.Add("eglGetSyncAttribKHR", [fences](HleCall& call) {\n        using Fn = unsigned int (*)(void*, void*, int, int*);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglGetSyncAttribKHR"));\n        void* d = LookupHostHandle(call.Arg(0));\n        void* s = fences->get(d, call.Arg(1));\n        const auto out = call.Arg(3);\n        int value = 0;\n        if (!fn || !d || !s || !out || !call.Mapped(out, sizeof(value))) { call.Return(0); return; }\n        auto result = fn(d, s, static_cast<int>(call.Arg(2)), &value);\n        if (result && !call.CopyOut(out, &value, sizeof(value))) result = 0;\n        if (LogAllowed("v8-query-fence", 16)) ARMBAT_LOG_INFO("Armbat", "v8 fence: query result=%u value=%x", result, static_cast<unsigned>(value));\n        call.Return(result);\n    });\n    registry.Add("eglClientWaitSyncKHR", [fences](HleCall& call) {\n        using Fn = int (*)(void*, void*, int, std::uint64_t);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglClientWaitSyncKHR"));\n        void* d = LookupHostHandle(call.Arg(0));\n        void* s = fences->get(d, call.Arg(1));\n        // AAPCS32 aligns the 64-bit timeout to an even word: r3 is padding,\n        // the timeout is the first two stack words (Arg(4), Arg(5)).\n        const int result = fn && d && s ? fn(d, s, static_cast<int>(call.Arg(2)), TimingU64(call, 4)) : 0;\n        if (LogAllowed("v8-wait-fence", 16)) ARMBAT_LOG_INFO("Armbat", "v8 fence: client wait result=%x", static_cast<unsigned>(result));\n        call.Return(static_cast<std::uint32_t>(result));\n    });\n    registry.Add("eglWaitSyncKHR", [fences](HleCall& call) {\n        using Fn = int (*)(void*, void*, int);\n        auto fn = reinterpret_cast<Fn>(TimingSymbol("eglWaitSyncKHR"));\n        void* d = LookupHostHandle(call.Arg(0));\n        void* s = fences->get(d, call.Arg(1));\n        const int result = fn && d && s ? fn(d, s, static_cast<int>(call.Arg(2))) : 0;\n        call.Return(static_cast<std::uint32_t>(result));\n    });\n    registry.Add("eglSurfaceAttrib", [](HleCall& call) {'), ('name == "eglGetCompositorTimingSupportedANDROID" || name == "eglGetCompositorTimingANDROID" || name == "eglSurfaceAttrib";', 'name == "eglGetCompositorTimingSupportedANDROID" || name == "eglGetCompositorTimingANDROID" || name == "eglSurfaceAttrib" ||\n            name == "eglCreateSyncKHR" || name == "eglDestroySyncKHR" || name == "eglGetSyncAttribKHR" || name == "eglClientWaitSyncKHR" || name == "eglWaitSyncKHR";')])
+          patch("tools/gen_platform_shims.py", [('        es3 = 0\n', '        if library == "libEGL":\n            known = {name for name, _kind in symbols}\n            for name in [\'eglCreateSyncKHR\', \'eglDestroySyncKHR\', \'eglGetSyncAttribKHR\', \'eglClientWaitSyncKHR\', \'eglWaitSyncKHR\']:\n                if name not in known:\n                    symbols.append((name, STT_FUNC))\n        es3 = 0\n')])
+          print("V8: real host EGL fence synchronization registered")
+          PYTHON
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned SDK components
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456" "cmake;3.31.6"
+      - name: Build signed debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleDebug
+      - name: Verify generated ARM32 media shim exports
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import runpy, subprocess, re
+          generator=runpy.run_path('tools/gen_platform_shims.py')
+          expected=generator['MEDIA_KEYS']
+          files=list(Path('app').rglob('shims/lib/libmediandk.so'))
+          assert files, 'No generated libmediandk.so found'
+          for file in files:
+              table=subprocess.check_output(['readelf','--dyn-syms','--wide',str(file)],text=True)
+              objects={m.group(2) for m in re.finditer(r'^\s*\d+:\s+[0-9a-fA-F]+\s+4\s+OBJECT\s+GLOBAL\s+DEFAULT\s+(\d+)\s+(AMEDIAFORMAT_KEY_\w+)\s*$',table,re.M)}
+              missing=set(expected)-objects
+              assert not missing, f'{file}: missing/malformed objects {sorted(missing)}'
+              relocs=subprocess.check_output(['readelf','-rW',str(file)],text=True)
+              assert relocs.count('R_ARM_RELATIVE')>=len(expected), f'{file}: guest string pointers missing relocations'
+              raw=file.read_bytes()
+              for value in expected.values():
+                  assert value.encode()+b'\0' in raw, (file,value)
+              print(f'{file}: verified {len(expected)} four-byte data exports and relocations')
+          PYTHON
+      - name: Verify choreographer guest exports
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess
+          names = ['AChoreographer_getInstance', 'AChoreographer_postFrameCallback', 'AChoreographer_postFrameCallbackDelayed', 'AChoreographer_postFrameCallback64', 'AChoreographer_postFrameCallbackDelayed64']
+          files = list(Path('app').rglob('shims/lib/libandroid.so'))
+          assert files, 'No generated libandroid.so found'
+          for f in files:
+              table = subprocess.check_output(['readelf', '--dyn-syms', '--wide', str(f)], text=True)
+              exported = {line.split()[-1] for line in table.splitlines() if ' FUNC ' in line and ' UND ' not in line}
+              assert set(names) <= exported, f'{f}: missing {set(names)-exported}'
+              print(f'{f}: five Choreographer exports verified')
+          PYTHON
+      - name: Verify EGL timing exports
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess
+          names = ['eglPresentationTimeANDROID', 'eglGetNextFrameIdANDROID', 'eglGetFrameTimestampSupportedANDROID', 'eglGetFrameTimestampsANDROID', 'eglGetCompositorTimingSupportedANDROID', 'eglGetCompositorTimingANDROID', 'eglSurfaceAttrib']
+          files=list(Path('app').rglob('shims/lib/libEGL.so'))
+          assert files, 'No generated EGL shim found'
+          for f in files:
+              table=subprocess.check_output(['readelf','--dyn-syms','--wide',str(f)],text=True)
+              exported={line.split()[-1] for line in table.splitlines() if ' FUNC ' in line and ' UND ' not in line}
+              assert set(names)<=exported, (f,set(names)-exported)
+              print(f'{f}: seven EGL timing exports verified')
+          PYTHON
+      - name: Verify EGL fence exports
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess
+          names = ['eglCreateSyncKHR', 'eglDestroySyncKHR', 'eglGetSyncAttribKHR', 'eglClientWaitSyncKHR', 'eglWaitSyncKHR']
+          files = list(Path('app').rglob('shims/lib/libEGL.so'))
+          assert files, 'No generated EGL shim found'
+          for f in files:
+              table = subprocess.check_output(['readelf', '--dyn-syms', '--wide', str(f)], text=True)
+              exported = {line.split()[-1] for line in table.splitlines() if ' FUNC ' in line and ' UND ' not in line}
+              assert set(names) <= exported, (f, set(names)-exported)
+              print(f'{f}: five EGL fence exports verified')
+          PYTHON
+      - name: Upload experimental APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbat-media-experimental-v8-fences-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          compression-level: 0
