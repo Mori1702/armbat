@@ -1,0 +1,214 @@
+name: Experimental media bridge APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Integrate media bridge in build checkout
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import hashlib, re, zipfile
+
+          ROOT=Path.cwd()
+          archive=ROOT/'armbat_media_bridge_source.zip'
+          raw=archive.read_bytes()
+          assert hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()=='609fea267e5b493ba0085af894f0684807e5620e', 'Unexpected prototype archive'
+          with zipfile.ZipFile(archive) as z:
+              def source(name): return z.read('armbat_media_bridge_source/'+name).decode('utf-8')
+              header=source('media_bridge.hpp'); cpp=source('media_bridge.cpp'); names=source('requirements.txt').splitlines()
+          assert len(names)==31 and len(set(names))==31 and all(re.fullmatch(r'AMedia(?:Codec|Extractor|Format)_\w+', n) for n in names)
+
+          def replace(text,old,new):
+              assert text.count(old)==1, f'Expected one source anchor: {old[:120]!r}, found {text.count(old)}'
+              return text.replace(old,new,1)
+
+          def patch(path, *changes):
+              p=ROOT/path; t=p.read_text()
+              for old,new in changes: t=replace(t,old,new)
+              p.write_text(t)
+
+          # Export only implemented functions, not optional APIs that would look supported.
+          patch('tools/gen_platform_shims.py',
+              ('        if os.path.isfile(stub):\n', '        if library == "libmediandk":\n            symbols = [(name, STT_FUNC) for name in '+repr(names)+']\n        elif os.path.isfile(stub):\n'))
+          patch('runtime/CMakeLists.txt',
+              ('    src/hle/guest_android.cpp\n','    src/hle/guest_android.cpp\n    src/hle/guest_media.cpp\n    src/hle/media_bridge.cpp\n'),
+              ('PRIVATE z log OpenSLES android armbat_warnings','PRIVATE z log OpenSLES android mediandk armbat_warnings'),
+              ('libOpenSLES libart libdvm)','libOpenSLES libart libdvm libmediandk)'),
+              ('    "libandroid:libandroid:kAndroid"\n','    "libandroid:libandroid:kAndroid"\n    "libmediandk:libmediandk:kMediaNdk"\n'))
+          patch('runtime/src/bionic/guest_sysroot.cpp',
+              ('#include "shim_libandroid.h"','#include "shim_libandroid.h"\n#include "shim_libmediandk.h"'),
+              ('    {"libandroid.so", "/system/lib/libandroid.so", shims::kAndroidImage, shims::kAndroidSize},', '    {"libandroid.so", "/system/lib/libandroid.so", shims::kAndroidImage, shims::kAndroidSize},\n    {"libmediandk.so", "/system/lib/libmediandk.so", shims::kMediaNdkImage, shims::kMediaNdkSize},'))
+          patch('runtime/include/armbat/hle.h',
+              ('void RegisterAndroidFunctions(HleRegistry& registry);','void RegisterAndroidFunctions(HleRegistry& registry);\nstd::function<void()> RegisterMediaFunctions(HleRegistry& registry, GuestKernel& kernel);'))
+          patch('runtime/src/runtime/guest_container.cpp',
+              ('        RegisterAndroidFunctions(*hle);','        RegisterAndroidFunctions(*hle);\n        stop_media = RegisterMediaFunctions(*hle, *kernel);'),
+              ('    std::unique_ptr<GuestKernel> kernel;','    std::unique_ptr<GuestKernel> kernel;\n    std::function<void()> stop_media;'),
+              ('    StopGuestSensors();','    StopGuestSensors();\n    if (impl_->stop_media) impl_->stop_media();'),
+              ('impl_->native_window = RegisterHostHandle(window);','impl_->native_window = RegisterNativeWindowHandle(window);'))
+          # Only known native window handles may be handed to the native media service.
+          patch('runtime/include/armbat/handles.h',
+              ('void* LookupHostHandle(std::uint32_t guest);','void* LookupHostHandle(std::uint32_t guest);\nstd::uint32_t RegisterNativeWindowHandle(void* host);\nvoid* LookupNativeWindowHandle(std::uint32_t guest);'))
+          patch('runtime/src/runtime/handles.cpp',
+              ('#include <unordered_map>','#include <unordered_map>\n#include <unordered_set>'),
+              ('std::mutex g_mutex;','std::mutex g_mutex;\nstd::unordered_set<std::uint32_t> g_native_windows;'),
+              ('void* LookupHostHandle(std::uint32_t guest) {','''std::uint32_t RegisterNativeWindowHandle(void* host) {
+              const auto handle = RegisterHostHandle(host);
+              if (handle) { const std::lock_guard lock(g_mutex); g_native_windows.insert(handle); }
+              return handle;
+          }
+          void* LookupNativeWindowHandle(std::uint32_t guest) {
+              const std::lock_guard lock(g_mutex);
+              if (!g_native_windows.count(guest) || guest == 0 || guest > g_hosts.size()) return nullptr;
+              return g_hosts[guest - 1];
+          }
+          void* LookupHostHandle(std::uint32_t guest) {'''))
+          patch('runtime/src/hle/guest_android.cpp',('const std::uint32_t handle = RegisterHostHandle(window);','const std::uint32_t handle = RegisterNativeWindowHandle(window);'))
+          # Duplicate only descriptors already registered to the guest. Never expose a host-only fd.
+          patch('runtime/include/armbat/guest_kernel.h',('    void RegisterGuestFd(int fd);','    void RegisterGuestFd(int fd);\n    int DuplicateGuestMediaFd(int fd) const;'))
+          patch('runtime/src/kernel/guest_kernel.cpp',('bool GuestKernel::IsGuestFd(int fd) const {','''int GuestKernel::DuplicateGuestMediaFd(int fd) const {
+              const std::lock_guard lock(fds_mutex_);
+              if (!guest_fds_.count(fd)) return -1;
+              int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+              if (copy < 0) return -1;
+              struct stat st{};
+              if (::fstat(copy, &st) != 0 || !S_ISREG(st.st_mode)) { ::close(copy); return -1; }
+              return copy;
+          }
+          bool GuestKernel::IsGuestFd(int fd) const {'''))
+          # Validate the reported output size on new Android versions, whose NDK reports both sizes.
+          cpp=replace(cpp,'#include <android/native_window.h>','#include <android/native_window.h>\n#include <android/api-level.h>')
+          cpp=replace(cpp,'n=static_cast<size_t>(it->second.size);}', 'size_t wanted=static_cast<size_t>(it->second.size);if(android_get_device_api_level()>35 && wanted>n)return null();n=wanted;}')
+          # Keep old data source callback APIs absent; only the 31 listed functions are forwarded.
+          (ROOT/'runtime/src/hle/media_bridge.hpp').write_text(header)
+          (ROOT/'runtime/src/hle/media_bridge.cpp').write_text(cpp)
+
+          adapter=r'''#include "armbat/hle.h"
+          #include "armbat/guest_kernel.h"
+          #include "armbat/guest_arena.h"
+          #include "armbat/handles.h"
+          #include "media_bridge.hpp"
+          #include <media/NdkMediaError.h>
+          #include <algorithm>
+          #include <cstring>
+          #include <map>
+          #include <mutex>
+          #include <string_view>
+          #include <vector>
+          #include <sys/stat.h>
+          #include <unistd.h>
+
+          namespace armbat {
+          namespace {
+          class MediaGuest final : public media_bridge::Guest {
+          public:
+              explicit MediaGuest(GuestKernel& k): kernel(k), memory(k.Memory()), arena(memory.Arena()) {}
+              bool read(uint32_t a, void* dest, size_t n) override {
+                  if (!n) return true;
+                  if (!a || n > (uint64_t{1}<<32)-a || !arena.IsMapped(a,n)) return false;
+                  std::memcpy(dest,arena.Ptr(a),n); return true;
+              }
+              bool write(uint32_t a,const void* src,size_t n) override {
+                  if (!n) return true;
+                  const uint64_t end=uint64_t(a)+n;
+                  if (!a || end > (uint64_t{1}<<32) || arena.AccessibleEnd(a,end)<end) return false;
+                  std::memcpy(arena.Ptr(a),src,n); return true;
+              }
+              uint32_t allocate(size_t n) override {
+                  if (!n || n>64u*1024u*1024u || total+n>128u*1024u*1024u) return 0;
+                  auto a=memory.Anonymous(static_cast<uint32_t>(n));
+                  if(a){ blocks.emplace(a,static_cast<uint32_t>(n)); total+=n; }
+                  return a;
+              }
+              void release(uint32_t a) override {
+                  auto i=blocks.find(a); if(i==blocks.end()) return;
+                  memory.ReleaseAnonymous(a,i->second); total-=i->second; blocks.erase(i);
+              }
+              bool mapLocalPath(const std::string& path,std::string& host) override {
+                  // Conservative first version: local paths explicitly mapped by Armbat only.
+                  if(path.empty() || path.front()!='/' || path.find("..")!=std::string::npos || path.find(":")!=std::string::npos) return false;
+                  host=kernel.MapPath(path);
+                  if(host==path || host.empty() || host.front()!='/' || host.find("..")!=std::string::npos) return false;
+                  struct stat st{}; return ::stat(host.c_str(),&st)==0 && S_ISREG(st.st_mode);
+              }
+              int hostFd(int fd) override {
+                  int copy=kernel.DuplicateGuestMediaFd(fd); if(copy>=0) borrowed.push_back(copy); return copy;
+              }
+              void closeBorrowed(){for(int fd:borrowed) ::close(fd); borrowed.clear();}
+              void* nativeWindow(uint32_t handle) override { return LookupNativeWindowHandle(handle); }
+          private:
+              GuestKernel& kernel; GuestMemory& memory; GuestArena& arena;
+              std::map<uint32_t,uint32_t> blocks; size_t total=0; std::vector<int> borrowed;
+          };
+          struct MediaState {
+              explicit MediaState(GuestKernel& k): guest(k),bridge(std::make_unique<media_bridge::Bridge>(guest)){}
+              std::mutex mutex; MediaGuest guest; std::unique_ptr<media_bridge::Bridge> bridge;
+          };
+          uint64_t pair(HleCall& c,size_t w){return uint64_t(c.Arg(w))|(uint64_t(c.Arg(w+1))<<32);}
+          // Limit blocking calls during this first serialised bridge experiment.
+          uint64_t boundedTimeout(uint64_t u){auto t=static_cast<int64_t>(u);return t<0?250000:std::min<int64_t>(t,250000);}
+          void dispatch(MediaState& s,std::string_view name,HleCall& c){
+              std::lock_guard lock(s.mutex);
+              if(!s.bridge){c.Return(0);return;}
+              media_bridge::Args a{};
+              // Only read stacked words when the signature requires them.
+              for(size_t i=0;i<4;i++) a[i]=c.Arg(i);
+              if(name=="AMediaCodec_configure") a[4]=c.Arg(4);
+              else if(name=="AMediaCodec_dequeueInputBuffer") a[1]=boundedTimeout(pair(c,2));
+              else if(name=="AMediaCodec_dequeueOutputBuffer") a[2]=boundedTimeout(pair(c,2));
+              else if(name=="AMediaCodec_queueInputBuffer"){a[4]=pair(c,4);a[5]=c.Arg(6);}
+              else if(name=="AMediaExtractor_setDataSourceFd"){a[2]=pair(c,2);a[3]=pair(c,4);}
+              else if(name=="AMediaExtractor_seekTo"){a[1]=pair(c,2);a[2]=c.Arg(4);}
+              struct Close { MediaGuest& g; ~Close(){g.closeBorrowed();} } close{s.guest};
+              const auto result=s.bridge->call(name,a);
+              if(name=="AMediaExtractor_getSampleTime") c.ReturnPair(static_cast<uint32_t>(result.bits),static_cast<uint32_t>(result.bits>>32));
+              else c.Return(static_cast<uint32_t>(result.bits));
+          }
+          } // namespace
+          std::function<void()> RegisterMediaFunctions(HleRegistry& registry,GuestKernel& kernel){
+              auto state=std::make_shared<MediaState>(kernel);
+              static constexpr const char* names[]={
+          @NAMES@
+              };
+              for(const char* name:names) registry.Add(name,[state,name](HleCall& call){dispatch(*state,name,call);});
+              return [state]{std::lock_guard lock(state->mutex);state->bridge.reset();state->guest.closeBorrowed();};
+          }
+          } // namespace armbat
+          '''.replace('@NAMES@','\n'.join('        "'+n+'",' for n in names))
+          (ROOT/'runtime/src/hle/guest_media.cpp').write_text(adapter)
+          print('Integrated 31 ARM32 media exports and host handlers (experimental).')
+          PYTHON
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned SDK components
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456" "cmake;3.31.6"
+      - name: Build signed debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleDebug
+      - name: Upload experimental APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbat-media-experimental-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          compression-level: 0
